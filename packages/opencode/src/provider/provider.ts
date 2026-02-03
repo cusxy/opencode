@@ -537,6 +537,7 @@ export namespace Provider {
         reasoning: z.boolean(),
         attachment: z.boolean(),
         toolcall: z.boolean(),
+        streaming: z.boolean().optional(),
         input: z.object({
           text: z.boolean(),
           audio: z.boolean(),
@@ -649,6 +650,7 @@ export namespace Provider {
         reasoning: model.reasoning,
         attachment: model.attachment,
         toolcall: model.tool_call,
+        streaming: model.streaming ?? true,
         input: {
           text: model.modalities?.input?.includes("text") ?? false,
           audio: model.modalities?.input?.includes("audio") ?? false,
@@ -777,6 +779,7 @@ export namespace Provider {
             reasoning: model.reasoning ?? existingModel?.capabilities.reasoning ?? false,
             attachment: model.attachment ?? existingModel?.capabilities.attachment ?? false,
             toolcall: model.tool_call ?? existingModel?.capabilities.toolcall ?? true,
+            streaming: model.streaming ?? existingModel?.capabilities.streaming ?? true,
             input: {
               text: model.modalities?.input?.includes("text") ?? existingModel?.capabilities.input.text ?? true,
               audio: model.modalities?.input?.includes("audio") ?? existingModel?.capabilities.input.audio ?? false,

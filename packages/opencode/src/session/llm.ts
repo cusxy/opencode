@@ -22,6 +22,7 @@ import { SystemPrompt } from "./system"
 import { Flag } from "@/flag/flag"
 import { PermissionNext } from "@/permission/next"
 import { Auth } from "@/auth"
+import { generateTextAsStream } from "./generate-adapter"
 
 export namespace LLM {
   const log = Log.create({ service: "llm" })
@@ -180,88 +181,135 @@ export namespace LLM {
       })
     }
 
-    return streamText({
-      onError(error) {
-        l.error("stream error", {
-          error,
+    // Common configuration for both streaming and non-streaming modes
+    const onError = (error: { error: unknown }) => {
+      l.error("stream error", { error })
+    }
+
+    // Tool call repair function for handling case-sensitive tool names and invalid tools
+    // This is passed to both streamText and generateTextAsStream
+    const repairToolCall = async (failed: any) => {
+      const toolCall = failed.toolCall
+      const lower = toolCall.toolName.toLowerCase()
+      if (lower !== toolCall.toolName && tools[lower]) {
+        l.info("repairing tool call", {
+          tool: toolCall.toolName,
+          repaired: lower,
         })
-      },
-      async experimental_repairToolCall(failed) {
-        const lower = failed.toolCall.toolName.toLowerCase()
-        if (lower !== failed.toolCall.toolName && tools[lower]) {
-          l.info("repairing tool call", {
-            tool: failed.toolCall.toolName,
-            repaired: lower,
-          })
-          return {
-            ...failed.toolCall,
-            toolName: lower,
-          }
-        }
         return {
-          ...failed.toolCall,
-          input: JSON.stringify({
-            tool: failed.toolCall.toolName,
-            error: failed.error.message,
-          }),
-          toolName: "invalid",
+          ...toolCall,
+          toolName: lower,
         }
+      }
+      return {
+        ...toolCall,
+        args: JSON.stringify({
+          tool: toolCall.toolName,
+          error: failed.error?.message ?? "Unknown error",
+        }),
+        toolName: "invalid",
+      }
+    }
+
+    const requestHeaders = {
+      ...(input.model.providerID.startsWith("opencode")
+        ? {
+            "x-opencode-project": Instance.project.id,
+            "x-opencode-session": input.sessionID,
+            "x-opencode-request": input.user.id,
+            "x-opencode-client": Flag.OPENCODE_CLIENT,
+          }
+        : input.model.providerID !== "anthropic"
+          ? {
+              "User-Agent": `opencode/${Installation.VERSION}`,
+            }
+          : undefined),
+      ...input.model.headers,
+      ...headers,
+    }
+
+    const allMessages: ModelMessage[] = [
+      ...system.map(
+        (x): ModelMessage => ({
+          role: "system",
+          content: x,
+        }),
+      ),
+      ...input.messages,
+    ]
+
+    const wrappedModel = wrapLanguageModel({
+      model: language,
+      middleware: [
+        {
+          async transformParams(args) {
+            if (args.type === "stream" || args.type === "generate") {
+              // @ts-expect-error
+              args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options)
+            }
+            return args.params
+          },
+        },
+      ],
+    })
+
+    const activeToolsList = Object.keys(tools).filter((x) => x !== "invalid")
+
+    const telemetry = {
+      isEnabled: cfg.experimental?.openTelemetry,
+      metadata: {
+        userId: cfg.username ?? "unknown",
+        sessionId: input.sessionID,
       },
+    }
+
+    // Check if the model supports streaming
+    // Default to true (streaming) if not specified
+    const supportsStreaming = input.model.capabilities.streaming !== false
+
+    if (!supportsStreaming) {
+      // Use generateText for non-streaming providers
+      l.info("using non-streaming mode", {
+        modelID: input.model.id,
+        providerID: input.model.providerID,
+      })
+
+      return generateTextAsStream({
+        model: wrappedModel,
+        messages: allMessages,
+        tools,
+        activeTools: activeToolsList,
+        temperature: params.temperature,
+        topP: params.topP,
+        topK: params.topK,
+        maxOutputTokens,
+        providerOptions: ProviderTransform.providerOptions(input.model, params.options),
+        headers: requestHeaders,
+        maxRetries: input.retries ?? 0,
+        abortSignal: input.abort,
+        experimental_telemetry: telemetry,
+        onError,
+        experimental_repairToolCall: repairToolCall,
+      })
+    }
+
+    // Use streamText for streaming providers (default)
+    return streamText({
+      onError,
+      experimental_repairToolCall: repairToolCall,
       temperature: params.temperature,
       topP: params.topP,
       topK: params.topK,
       providerOptions: ProviderTransform.providerOptions(input.model, params.options),
-      activeTools: Object.keys(tools).filter((x) => x !== "invalid"),
+      activeTools: activeToolsList,
       tools,
       maxOutputTokens,
       abortSignal: input.abort,
-      headers: {
-        ...(input.model.providerID.startsWith("opencode")
-          ? {
-              "x-opencode-project": Instance.project.id,
-              "x-opencode-session": input.sessionID,
-              "x-opencode-request": input.user.id,
-              "x-opencode-client": Flag.OPENCODE_CLIENT,
-            }
-          : input.model.providerID !== "anthropic"
-            ? {
-                "User-Agent": `opencode/${Installation.VERSION}`,
-              }
-            : undefined),
-        ...input.model.headers,
-        ...headers,
-      },
+      headers: requestHeaders,
       maxRetries: input.retries ?? 0,
-      messages: [
-        ...system.map(
-          (x): ModelMessage => ({
-            role: "system",
-            content: x,
-          }),
-        ),
-        ...input.messages,
-      ],
-      model: wrapLanguageModel({
-        model: language,
-        middleware: [
-          {
-            async transformParams(args) {
-              if (args.type === "stream") {
-                // @ts-expect-error
-                args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options)
-              }
-              return args.params
-            },
-          },
-        ],
-      }),
-      experimental_telemetry: {
-        isEnabled: cfg.experimental?.openTelemetry,
-        metadata: {
-          userId: cfg.username ?? "unknown",
-          sessionId: input.sessionID,
-        },
-      },
+      messages: allMessages,
+      model: wrappedModel,
+      experimental_telemetry: telemetry,
     })
   }
 

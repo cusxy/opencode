@@ -909,6 +909,12 @@ export namespace Config {
         .record(
           z.string(),
           ModelsDev.Model.partial().extend({
+            streaming: z
+              .boolean()
+              .optional()
+              .describe(
+                "Whether the model supports SSE streaming. Set to false for providers that return JSON instead of SSE.",
+              ),
             variants: z
               .record(
                 z.string(),
