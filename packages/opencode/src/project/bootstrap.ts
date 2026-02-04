@@ -13,9 +13,11 @@ import { Log } from "@/util/log"
 import { ShareNext } from "@/share/share-next"
 import { Snapshot } from "../snapshot"
 import { Truncate } from "../tool/truncation"
+import { HttpLog } from "@/util/http-log"
 
 export async function InstanceBootstrap() {
   Log.Default.info("bootstrapping", { directory: Instance.directory })
+  await HttpLog.init(Instance.directory)
   await Plugin.init()
   Share.init()
   ShareNext.init()
